@@ -1,11 +1,29 @@
 package net.jahus.LostLoot;
 
 import com.google.gson.*;
-import net.fabricmc.api.ModInitializer;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
+import com.mojang.brigadier.Command;
+import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.context.CommandContext;
+import net.minecraft.ChatFormatting;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
+import net.minecraft.network.chat.ClickEvent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.HoverEvent;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.item.Rarity;
 import net.minecraft.world.level.storage.LevelResource;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.bus.api.SubscribeEvent;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.RegisterCommandsEvent;
+import net.neoforged.neoforge.event.level.LevelEvent;
+import net.neoforged.neoforge.event.server.ServerStartingEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -14,32 +32,18 @@ import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Path;
-
-import com.mojang.brigadier.Command;
-import com.mojang.brigadier.context.CommandContext;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
-import net.minecraft.ChatFormatting;
-import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.commands.Commands;
-import net.minecraft.network.chat.Component;
-import net.minecraft.network.chat.MutableComponent;
-import net.minecraft.world.item.Rarity;
-
-import net.jahus.LostLoot.DespawnedItemManager.itemData;
-
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 
-import com.mojang.brigadier.arguments.StringArgumentType;
-import net.minecraft.network.chat.ClickEvent;
-import net.minecraft.network.chat.HoverEvent;
+import net.jahus.LostLoot.DespawnedItemManager.itemData;
 
 
-public class LostLoot implements ModInitializer {
-    public static final Logger LOGGER = LoggerFactory.getLogger("LostLoot");
+@Mod(LostLoot.MOD_ID)
+public class LostLoot {
+	public static final String MOD_ID = "lostloot";
+	public static final Logger LOGGER = LoggerFactory.getLogger("LostLoot");
 	public static DespawnedItemManager despawnedItemManager;
 	private static final File CONFIG_FILE = new File("./config/lost-loot.json");
 	private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
@@ -68,13 +72,31 @@ public class LostLoot implements ModInitializer {
 		return list;
 	}
 
-	@Override
-	public void onInitialize() {
-		ServerLifecycleEvents.SERVER_STARTING.register(this::onServerStart);
-		ServerLifecycleEvents.SERVER_STOPPING.register(this::onServerStop);
-		ServerLifecycleEvents.AFTER_SAVE.register(this::onServerSave);
+
+	public LostLoot(IEventBus modBus) {
 		loadOrCreateConfig();
-		CommandRegistrationCallback.EVENT.register((dispatcher, registryAccess, environment) -> {
+		NeoForge.EVENT_BUS.register(this);
+		LOGGER.info("LostLoot Started!");
+	}
+
+	@SubscribeEvent
+	public void onServerStarting(ServerStartingEvent event) {
+		onServerStart(event.getServer());
+	}
+
+	@SubscribeEvent
+	public void onServerStopping(ServerStoppingEvent event) {
+		onServerStop(event.getServer());
+	}
+
+	@SubscribeEvent
+	public void onLevelSave(LevelEvent.Save event) {
+		onServerSave();
+	}
+
+	@SubscribeEvent
+	public void onRegisterCommands(RegisterCommandsEvent event) {
+		var dispatcher = event.getDispatcher();
 			dispatcher.register(
 				Commands.literal("lostloot")
 
@@ -111,22 +133,24 @@ public class LostLoot implements ModInitializer {
 							)
 						)
 			);
-		});
-		LOGGER.info("LostLoot Started!");
-	}
-
-	private void onServerSave(MinecraftServer server, boolean b, boolean b1) {
-		despawnedItemManager.save();
-	}
-
-	private void onServerStop(MinecraftServer server) {
-		despawnedItemManager.save();
 	}
 
 	private void onServerStart(MinecraftServer server) {
 		Path worldSavePath = server.getWorldPath(LevelResource.ROOT);
 		despawnedItemManager = new DespawnedItemManager(worldSavePath, server.registryAccess());
 		ItemFilter.invalidate();
+	}
+
+	private void onServerStop(MinecraftServer server) {
+		if (despawnedItemManager != null) {
+			despawnedItemManager.save();
+		}
+	}
+
+	private void onServerSave() {
+		if (despawnedItemManager != null) {
+			despawnedItemManager.save();
+		}
 	}
 
 	private void loadOrCreateConfig() {

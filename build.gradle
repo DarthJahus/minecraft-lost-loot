@@ -1,90 +1,92 @@
 plugins {
-	id 'net.fabricmc.fabric-loom' version '1.17-SNAPSHOT'
+	id 'java-library'
 	id 'maven-publish'
+	id 'net.neoforged.moddev' version '2.0.148'
+	id 'idea'
 }
 
-version = project.mod_version
-group = project.maven_group
+version = mod_version
+group = maven_group
 
 base {
-	archivesName = project.archives_base_name
+	archivesName = archives_base_name
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+neoForge {
+	version = project.neo_version
+
+	runs {
+		client {
+			client()
+			gameDirectory = project.file('run/client')
+		}
+		server {
+			server()
+			gameDirectory = project.file('run/server')
+			programArgument '--nogui'
+		}
+		configureEach {
+			systemProperty 'forge.logging.markers', 'REGISTRIES'
+		}
+	}
+
+	mods {
+		"${mod_id}" {
+			sourceSet(sourceSets.main)
+		}
+	}
 }
 
 repositories {
-	// Add repositories to retrieve artifacts from in here.
-	// You should only use this when depending on other mods because
-	// Loom adds the essential maven repositories to download Minecraft and libraries from automatically.
-	// See https://docs.gradle.org/current/userguide/declaring_repositories.html
-	// for more information about repositories.
+	mavenCentral()
 }
 
 dependencies {
-	// To change the versions see the gradle.properties file
-	minecraft "com.mojang:minecraft:${project.minecraft_version}"
-	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
-
-	// Fabric API. This is technically optional, but you probably want it anyway.
-	implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
-	
 }
 
-processResources {
-	inputs.property "version", project.version
+var generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
+	var replaceProperties = [
+			minecraft_version      : minecraft_version,
+			minecraft_version_range: minecraft_version_range,
+			neo_version            : neo_version,
+			mod_id                 : mod_id,
+			mod_name               : mod_name,
+			mod_license            : mod_license,
+			mod_version            : mod_version,
+			mod_authors            : mod_authors,
+			mod_description        : mod_description
+	]
+	inputs.properties replaceProperties
+	expand replaceProperties
+	from 'src/main/templates'
+	into 'build/generated/sources/modMetadata'
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
 
-	filesMatching("fabric.mod.json") {
-		expand "version": project.version
-	}
+tasks.withType(JavaCompile).configureEach {
+	options.encoding = 'UTF-8'
+	options.release = 25
 }
 
 java {
 	withSourcesJar()
-	toolchain {
-		languageVersion = JavaLanguageVersion.of(25)
-	}
 }
 
 jar {
-	from("LICENSE") {
-		rename { "${it}_${project.base.archivesName.get()}"}
+	from('LICENSE') {
+		rename { "${it}_${archives_base_name}" }
+	}
+	manifest {
+		attributes(['MixinConfigs': 'lost-loot.mixins.json'])
 	}
 }
 
-tasks.register("writeFabricServerJavaLauncher") {
-	group = "fabric"
-	description = "Writes server/start-with-gradle-jdk.sh using the same JDK as compileJava (Java 25 toolchain)."
-	dependsOn compileJava
-	outputs.file(layout.projectDirectory.file("server/start-with-gradle-jdk.sh"))
-	doLast {
-		def jc = tasks.named("compileJava").get() as JavaCompile
-		def compiler = jc.javaCompiler.get()
-		def javaHome = compiler.metadata.installationPath.asFile.absoluteFile
-		def unixJava = new File(javaHome, "bin/java")
-		def exe = unixJava.absolutePath.replace("'", "'\\''")
-		def out = layout.projectDirectory.file("server/start-with-gradle-jdk.sh").asFile
-		out.text = "#!/usr/bin/env bash\nset -euo pipefail\nexec '${exe}' \"\$@\"\n"
-		out.setExecutable(true, false)
-		def winJava = new File(javaHome, "bin/java.exe")
-		if (winJava.exists()) {
-			def winPath = winJava.absolutePath.replace('"', '""')
-			layout.projectDirectory.file("server/start-with-gradle-jdk.bat").asFile.text = "@echo off\r\n\"${winPath}\" %*\r\n"
-		}
-	}
-}
-
-// configure the maven publication
-publishing {
-	publications {
-		create("mavenJava", MavenPublication) {
-			artifactId = project.archives_base_name
-			from components.java
-		}
-	}
-
-	// See https://docs.gradle.org/current/userguide/publishing_maven.html for information on how to set up publishing.
-	repositories {
-		// Add repositories to publish to here.
-		// Notice: This block does NOT have the same function as the block in the top level.
-		// The repositories here will be used for publishing your artifact, not for
-		// retrieving dependencies.
+idea {
+	module {
+		downloadSources = true
+		downloadJavadoc = true
 	}
 }
