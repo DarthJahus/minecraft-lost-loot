@@ -1,5 +1,5 @@
 modLoader="javafml"
-loaderVersion="[4,)"
+loaderVersion="${loader_version_range}"
 license="${mod_license}"
 
 [[mods]]
@@ -9,19 +9,16 @@ displayName="${mod_name}"
 authors="${mod_authors}"
 description='''${mod_description}'''
 
-[[mixins]]
-config="lost-loot.mixins.json"
-
 [[dependencies.${mod_id}]]
-	modId="neoforge"
-	type="required"
-	versionRange="[26.3,)"
+	modId="forge"
+	mandatory=true
+	versionRange="${forge_version_range}"
 	ordering="NONE"
 	side="BOTH"
 
 [[dependencies.${mod_id}]]
 	modId="minecraft"
-	type="required"
-	versionRange="${minecraft_version_range}"
+	mandatory=true
+	versionRange="[${minecraft_version},)"
 	ordering="NONE"
 	side="BOTH"

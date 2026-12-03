@@ -16,14 +16,11 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.item.Rarity;
 import net.minecraft.world.level.storage.LevelResource;
-import net.neoforged.bus.api.IEventBus;
-import net.neoforged.bus.api.SubscribeEvent;
-import net.neoforged.fml.common.Mod;
-import net.neoforged.neoforge.common.NeoForge;
-import net.neoforged.neoforge.event.RegisterCommandsEvent;
-import net.neoforged.neoforge.event.level.LevelEvent;
-import net.neoforged.neoforge.event.server.ServerStartingEvent;
-import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.event.RegisterCommandsEvent;
+import net.minecraftforge.event.level.LevelEvent;
+import net.minecraftforge.event.server.ServerStartingEvent;
+import net.minecraftforge.event.server.ServerStoppingEvent;
+import net.minecraftforge.fml.common.Mod;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -73,29 +70,28 @@ public class LostLoot {
 	}
 
 
-	public LostLoot(IEventBus modBus) {
+	public LostLoot() {
 		loadOrCreateConfig();
-		NeoForge.EVENT_BUS.register(this);
+		ServerStartingEvent.BUS.addListener(this::onServerStarting);
+		ServerStoppingEvent.BUS.addListener(this::onServerStopping);
+		LevelEvent.Save.BUS.addListener(this::onLevelSave);
+		RegisterCommandsEvent.BUS.addListener(this::onRegisterCommands);
 		LOGGER.info("LostLoot Started!");
 	}
 
-	@SubscribeEvent
-	public void onServerStarting(ServerStartingEvent event) {
+	private void onServerStarting(ServerStartingEvent event) {
 		onServerStart(event.getServer());
 	}
 
-	@SubscribeEvent
-	public void onServerStopping(ServerStoppingEvent event) {
+	private void onServerStopping(ServerStoppingEvent event) {
 		onServerStop(event.getServer());
 	}
 
-	@SubscribeEvent
-	public void onLevelSave(LevelEvent.Save event) {
+	private void onLevelSave(LevelEvent.Save event) {
 		onServerSave();
 	}
 
-	@SubscribeEvent
-	public void onRegisterCommands(RegisterCommandsEvent event) {
+	private void onRegisterCommands(RegisterCommandsEvent event) {
 		var dispatcher = event.getDispatcher();
 			dispatcher.register(
 				Commands.literal("lostloot")
