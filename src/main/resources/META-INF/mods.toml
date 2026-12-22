@@ -8,6 +8,11 @@ version="${mod_version}"
 displayName="${mod_name}"
 authors="${mod_authors}"
 description='''${mod_description}'''
+logoFile="assets/${mod_id}/icon.png"
+logoBlur=false
+
+[[mixins]]
+config="${mod_id}.mixins.json"
 
 [[dependencies.${mod_id}]]
 	modId="forge"
@@ -19,6 +24,6 @@ description='''${mod_description}'''
 [[dependencies.${mod_id}]]
 	modId="minecraft"
 	mandatory=true
-	versionRange="[${minecraft_version},)"
+	versionRange="${minecraft_version_range}"
 	ordering="NONE"
 	side="BOTH"

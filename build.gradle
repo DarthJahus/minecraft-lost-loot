@@ -5,11 +5,19 @@ plugins {
 	id 'net.minecraftforge.gradle' version '[7.0.17,8)'
 }
 
+tasks.named('wrapper') {
+	gradleVersion = "9.7.1"
+}
+
+tasks.named('wrapper', Wrapper).configure {
+	distributionType = Wrapper.DistributionType.BIN
+}
+
 version = mod_version
-group = maven_group
+group = mod_group_id
 
 base {
-	archivesName = archives_base_name
+	archivesName = archive_base_name
 }
 
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
@@ -19,13 +27,10 @@ minecraft {
 		configureEach {
 			workingDir = layout.projectDirectory.dir('run')
 			systemProperty 'eventbus.api.strictRuntimeChecks', 'true'
-			args '--mixin.config=lost-loot.mixins.json'
+			args '--mixin.config=${mod_id}.mixins.json'
 		}
-		register('client') {
-			workingDir = layout.projectDirectory.dir('run/client')
-		}
+		register('client')
 		register('server') {
-			workingDir = layout.projectDirectory.dir('run/server')
 			args '--nogui'
 		}
 	}
@@ -46,6 +51,8 @@ dependencies {
 tasks.named('processResources', ProcessResources).configure {
 	var replaceProperties = [
 			minecraft_version      : minecraft_version,
+			minecraft_version_range: minecraft_version_range,
+			forge_version          : forge_version,
 			forge_version_range    : forge_version_range,
 			loader_version_range   : loader_version_range,
 			mod_id                 : mod_id,
@@ -56,9 +63,13 @@ tasks.named('processResources', ProcessResources).configure {
 			mod_description        : mod_description
 	]
 	inputs.properties replaceProperties
-	filesMatching(['META-INF/mods.toml']) {
+	filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
 		expand replaceProperties
 	}
+}
+
+java {
+	// withSourcesJar()
 }
 
 tasks.withType(JavaCompile).configureEach {
@@ -66,14 +77,8 @@ tasks.withType(JavaCompile).configureEach {
 	options.release = 25
 }
 
-java {
-	withSourcesJar()
-}
-
-jar {
-	from('LICENSE') {
-		rename { "${it}_${archives_base_name}" }
-	}
+tasks.named('jar', Jar).configure {
+	archiveClassifier.set('forge')
 	manifest {
 		attributes([
 				'Specification-Title'     : mod_id,
@@ -82,7 +87,7 @@ jar {
 				'Implementation-Title'    : project.name,
 				'Implementation-Version'  : project.jar.archiveVersion,
 				'Implementation-Vendor'   : mod_authors,
-				'MixinConfigs'            : 'lost-loot.mixins.json'
+				'MixinConfigs'            : "${mod_id}.mixins.json"
 		])
 	}
 }
