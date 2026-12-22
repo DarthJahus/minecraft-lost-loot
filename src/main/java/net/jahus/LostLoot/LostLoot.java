@@ -2,12 +2,13 @@ package net.jahus.LostLoot;
 
 import com.google.gson.*;
 import com.mojang.brigadier.Command;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
+import com.mojang.brigadier.builder.RequiredArgumentBuilder;
 import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.ChatFormatting;
 import net.minecraft.commands.CommandSourceStack;
 import net.minecraft.commands.Commands;
+import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.network.chat.ClickEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.HoverEvent;
@@ -32,10 +33,14 @@ import java.io.FileReader;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.LocalDate;
+import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
 
 import net.jahus.LostLoot.DespawnedItemManager.itemData;
 
@@ -104,6 +109,20 @@ public class LostLoot {
 
 						.then(Commands.literal("list")
 							.executes(LostLoot::listPool)
+							.then(ownerArgument("target")
+								.then(Commands.argument("day", StringArgumentType.word())
+									.executes(context -> LostLoot.listPool(
+										context,
+										context.getArgument("target", String.class),
+										context.getArgument("day", String.class)
+									))
+								)
+								.executes(context -> LostLoot.listPool(
+									context,
+									context.getArgument("target", String.class),
+									null
+								))
+							)
 						)
 
 						.then(Commands.literal("delete")
@@ -117,18 +136,31 @@ public class LostLoot {
 
 						.then(Commands.literal("clear")
 							.executes(LostLoot::clearPool)
+							.then(ownerArgument("target")
+								.then(Commands.argument("day", StringArgumentType.word())
+									.executes(context -> LostLoot.clearPool(
+										context,
+										context.getArgument("target", String.class),
+										context.getArgument("day", String.class)
+									))
+								)
+								.executes(context -> LostLoot.clearPool(
+									context,
+									context.getArgument("target", String.class),
+									null
+								))
+							)
 						)
 
 						.then(Commands.literal("recover")
-							.then(Commands.argument("id", IntegerArgumentType.integer())
+							.then(Commands.argument("target", StringArgumentType.word())
 								.executes(context -> {
 									if (context.getSource().getPlayer() == null) {
 										// should only happen with rcon and server command, maybe?
 										context.getSource().sendFailure(Component.literal("Please, execute recover command as player."));
 										return 0;
 									}
-									int id = context.getArgument("id", Integer.class);
-									return LostLoot.recoverItem(context, id-1);
+									return LostLoot.recoverByTarget(context, context.getArgument("target", String.class));
 								})
 							)
 						)
@@ -390,6 +422,62 @@ public class LostLoot {
 		LOGGER.info("Created default configuration file.");
 	}
 
+	/** Word argument suggesting the owner names present in the pool, offline players included. */
+	private static RequiredArgumentBuilder<CommandSourceStack, String> ownerArgument(String name) {
+		return Commands.argument(name, StringArgumentType.word())
+			.suggests((context, builder) -> {
+				if (despawnedItemManager != null) {
+					return SharedSuggestionProvider.suggest(despawnedItemManager.distinctOwners(), builder);
+				}
+				return builder.buildFuture();
+			});
+		}
+
+	/**
+	 * Resolves a recover target: a 1-based id first (by-id commands keep working),
+	 * then the stable UUID that the list buttons suggest.
+	 */
+	private static int recoverByTarget(CommandContext<CommandSourceStack> ctx, String target) {
+		CommandSourceStack source = ctx.getSource();
+
+		if (despawnedItemManager == null) {
+			source.sendFailure(Component.literal("Pool not loaded yet."));
+			return 0;
+		}
+
+		try {
+			return recoverItem(ctx, Integer.parseInt(target) - 1);
+		} catch (NumberFormatException e) {
+			// not an id: fall through to the UUID form
+		}
+
+		UUID uuid;
+		try {
+			uuid = UUID.fromString(target);
+		} catch (IllegalArgumentException e) {
+			uuid = null;
+		}
+		if (uuid == null) {
+			source.sendFailure(Component.literal("Invalid identifier: ")
+				.append(Component.literal(target).withStyle(ChatFormatting.YELLOW))
+				.append(Component.literal(". Use a 1-based id from ").withStyle(ChatFormatting.RED))
+				.append(suggestedCommand("/lostloot list", ChatFormatting.GOLD))
+				.append(Component.literal(" or the UUID a button suggested.").withStyle(ChatFormatting.RED)));
+			return 0;
+		}
+
+		int index = despawnedItemManager.indexByUuid(uuid);
+		if (index == -1) {
+			source.sendFailure(Component.literal("No item with UUID ")
+				.append(Component.literal(uuid.toString()).withStyle(ChatFormatting.AQUA))
+				.append(Component.literal(" in the pool (recovered or deleted already?). Use ").withStyle(ChatFormatting.RED))
+				.append(suggestedCommand("/lostloot list", ChatFormatting.GOLD))
+				.append(Component.literal(" to see valid identifiers.").withStyle(ChatFormatting.RED)));
+			return 0;
+		}
+		return recoverItem(ctx, index);
+	}
+
 	private static int recoverItem(CommandContext<CommandSourceStack> ctx, int id) {
 		CommandSourceStack source = ctx.getSource();
 
@@ -510,6 +598,7 @@ public class LostLoot {
 
 		String[] parts = raw.split(",");
 		List<Integer> id_list = new ArrayList<>(); // 1-based, as typed by the operator
+		List<UUID> uuid_list = new ArrayList<>();
 		List<String> invalid = new ArrayList<>();
 
 		for (String part : parts) {
@@ -523,13 +612,18 @@ public class LostLoot {
 					id_list.add(n);
 				}
 			} catch (NumberFormatException e) {
-				invalid.add(token);
+				// not a 1-based id: try the UUID form
+				try {
+					uuid_list.add(UUID.fromString(token));
+				} catch (IllegalArgumentException e2) {
+					invalid.add(token);
+				}
 			}
 		}
 
 		if (!invalid.isEmpty()) {
 			source.sendFailure(Component.literal(
-					"Invalid identifier%s: %s. Use positive integers only.".formatted(
+					"Invalid identifier%s: %s. Use positive integers (1-based ids) or UUIDs.".formatted(
 							invalid.size() == 1 ? "" : "s",
 							String.join(", ", invalid)
 					)
@@ -537,32 +631,38 @@ public class LostLoot {
 			return 0;
 		}
 
-		if (id_list.isEmpty()) {
+		if (id_list.isEmpty() && uuid_list.isEmpty()) {
 			source.sendFailure(Component.literal("No valid id provided. Example: /lostloot delete 1,4,5")
 					.withStyle(ChatFormatting.RED));
 			return 0;
 		}
 
-		// Unique + sort descending (1-based) so removals don't shift lower indices
-		id_list = id_list.stream().distinct().sorted(Comparator.reverseOrder()).toList();
-
-		int removed = 0;
-		List<Integer> notFound = new ArrayList<>();
+		// Resolve every token against the pool as it is now, then remove descending
+		// so earlier removals never shift the indices of the later ones.
+		TreeSet<Integer> indices = new TreeSet<>(Comparator.reverseOrder());
+		List<String> notFound = new ArrayList<>();
 
 		for (int oneBased : id_list) {
-			// ToDo: Consider condition where another admin changes the list during this loop
-
 			int zeroBased = oneBased - 1;
-
-			if (zeroBased < 0 || zeroBased >= despawnedItemManager.itemLength()) {
-				notFound.add(oneBased);
-				continue;
-			}
-
-			if (despawnedItemManager.removeAt(zeroBased, false)) {
-				removed++;
+			if (zeroBased >= despawnedItemManager.itemLength()) {
+				notFound.add(String.valueOf(oneBased));
 			} else {
-				notFound.add(oneBased);
+				indices.add(zeroBased);
+			}
+		}
+		for (UUID uuid : uuid_list) {
+			int index = despawnedItemManager.indexByUuid(uuid);
+			if (index == -1) {
+				notFound.add(uuid.toString());
+			} else {
+				indices.add(index);
+			}
+		}
+
+		int removed = 0;
+		for (int index : indices) {
+			if (despawnedItemManager.removeAt(index, false)) {
+				removed++;
 			}
 		}
 
@@ -578,7 +678,7 @@ public class LostLoot {
 			source.sendFailure(Component.literal(
 					"Could not remove identifier%s: %s. Use ".formatted(
 							notFound.size() == 1 ? "" : "s",
-							notFound.stream().sorted().map(String::valueOf).collect(java.util.stream.Collectors.joining(", "))
+							String.join(", ", notFound)
 					)
 				).withStyle(ChatFormatting.RED)
 					.append(suggestedCommand("/lostloot list", ChatFormatting.GOLD))
@@ -606,24 +706,166 @@ public class LostLoot {
         return Command.SINGLE_SUCCESS;
     }
 
+	/**
+	 * Clears the pool filtered by target and/or day. The target parses as a day
+	 * (yyyy-MM-dd) first, then as an owner name; day, when given, adds an extra
+	 * yyyy-MM-dd filter (meant to combine with a player target).
+	 */
+	private static int clearPool(CommandContext<CommandSourceStack> ctx, String target, String day) {
+		CommandSourceStack source = ctx.getSource();
+
+		if (despawnedItemManager == null) {
+			source.sendFailure(Component.literal("Pool not loaded yet."));
+			return 0;
+		}
+
+		String targetDay = normalizeDay(target);
+		if (targetDay != null && day != null) {
+			source.sendFailure(Component.literal("The target is already a day; do not pass a second argument.")
+				.withStyle(ChatFormatting.RED));
+			return 0;
+		}
+		String dayFilter = null;
+		if (day != null) {
+			dayFilter = normalizeDay(day);
+			if (dayFilter == null) {
+				source.sendFailure(Component.literal(
+					"Invalid day: %s. Expected format yyyy-MM-dd (e.g. 2026-12-21).".formatted(day))
+					.withStyle(ChatFormatting.RED));
+				return 0;
+			}
+		}
+
+		final String finalPlayer = targetDay == null ? target : null;
+		final String effectiveDay = targetDay != null ? targetDay : dayFilter;
+		int removed = despawnedItemManager.clearIf(data -> {
+			if (finalPlayer != null && (data.owner == null || !data.owner.equalsIgnoreCase(finalPlayer))) {
+				return false;
+			}
+			return effectiveDay == null || data.dateFormatted.equals(effectiveDay);
+		});
+
+		StringBuilder scope = new StringBuilder();
+		if (finalPlayer != null) {
+			scope.append("lost by ").append(finalPlayer);
+		}
+		if (effectiveDay != null) {
+			if (scope.length() > 0) {
+				scope.append(" on ");
+			}
+			scope.append("lost on ").append(effectiveDay);
+		}
+		final String scopeMsg = scope.toString();
+
+		if (removed > 0) {
+			source.sendSuccess(() -> Component.literal("Removed %d item%s %s from the lost loot pool.".formatted(removed, removed == 1 ? "" : "s", scopeMsg))
+				.withStyle(ChatFormatting.GREEN), true);
+			return Command.SINGLE_SUCCESS;
+		} else {
+			source.sendSuccess(() -> Component.literal("The pool holds no item %s.".formatted(scopeMsg))
+				.withStyle(ChatFormatting.GRAY), false);
+		}
+		return removed > 0 ? Command.SINGLE_SUCCESS : 0;
+	}
+
+	/** Validates a yyyy-MM-dd day and returns it normalized, or null if invalid. */
+	private static String normalizeDay(String raw) {
+		if (raw == null) return null;
+
+		try {
+			return LocalDate.parse(raw).toString();
+		} catch (DateTimeParseException e) {
+			return null;
+		}
+	}
+
 	// ToDo: paginate / chunk when the pool is huge (hundreds/thousands of entries)
 	//  to avoid flooding the client with too many chat messages in one go.
 
 	private static int listPool(CommandContext<CommandSourceStack> ctx) {
+		return listPool(ctx, null, null);
+	}
+
+	/**
+	 * Lists the pool filtered by target and/or day. The target parses as a day
+	 * (yyyy-MM-dd) first, then as an owner name; day, when given, adds an extra
+	 * yyyy-MM-dd filter (meant to combine with a player target).
+	 */
+	private static int listPool(CommandContext<CommandSourceStack> ctx, String target, String day) {
 		CommandSourceStack source = ctx.getSource();
 		if (despawnedItemManager == null) {
 			source.sendFailure(Component.literal("Pool not loaded yet."));
 			return 0;
 		}
-		List<DespawnedItemManager.itemData> pool = despawnedItemManager.snapshot();
+
+		String targetDay = normalizeDay(target);
+		if (targetDay != null && day != null) {
+			source.sendFailure(Component.literal("The target is already a day; do not pass a second argument.")
+				.withStyle(ChatFormatting.RED));
+			return 0;
+		}
+		String dayFilter = null;
+		if (day != null) {
+			dayFilter = normalizeDay(day);
+			if (dayFilter == null) {
+				source.sendFailure(Component.literal(
+					"Invalid day: %s. Expected format yyyy-MM-dd (e.g. 2026-12-21).".formatted(day))
+					.withStyle(ChatFormatting.RED));
+				return 0;
+			}
+		}
+
+		final String finalPlayer = targetDay == null ? target : null;
+		final String effectiveDay = targetDay != null ? targetDay : dayFilter;
+		final boolean filtered = finalPlayer != null || effectiveDay != null;
+
+		List<DespawnedItemManager.itemData> pool = despawnedItemManager.snapshot().stream()
+			.filter(data -> {
+				if (finalPlayer != null && (data.owner == null || !data.owner.equalsIgnoreCase(finalPlayer))) {
+					return false;
+				}
+				return effectiveDay == null || data.dateFormatted.equals(effectiveDay);
+			})
+			.toList();
 		if (pool.isEmpty()) {
-			source.sendSuccess(() -> Component.literal("Lost loot pool is empty.")
+			if (!filtered) {
+				source.sendSuccess(() -> Component.literal("Lost loot pool is empty.")
 					.withStyle(ChatFormatting.GRAY), false);
+				return Command.SINGLE_SUCCESS;
+			}
+			StringBuilder scope = new StringBuilder();
+			if (finalPlayer != null) {
+				scope.append("lost by ").append(finalPlayer);
+			}
+			if (effectiveDay != null) {
+				if (scope.length() > 0) {
+					scope.append(" on ");
+				}
+				scope.append("lost on ").append(effectiveDay);
+			}
+			final String scopeMsg = scope.toString();
+			source.sendSuccess(() -> Component.literal("The pool holds no item %s.".formatted(scopeMsg))
+				.withStyle(ChatFormatting.GRAY), false);
 			return Command.SINGLE_SUCCESS;
 		}
 
-		source.sendSuccess(() -> Component.literal("Lost loot pool (%d):".formatted(pool.size()))
-				.withStyle(ChatFormatting.GOLD), false);
+		MutableComponent header;
+		if (filtered) {
+			StringBuilder desc = new StringBuilder();
+			if (finalPlayer != null) {
+				desc.append(finalPlayer);
+			}
+			if (effectiveDay != null) {
+				if (desc.length() > 0) {
+					desc.append(" on ");
+				}
+				desc.append(effectiveDay);
+			}
+			header = Component.literal("Lost loot pool for %s (%d):".formatted(desc, pool.size()));
+		} else {
+			header = Component.literal("Lost loot pool (%d):".formatted(pool.size()));
+		}
+		source.sendSuccess(() -> header.withStyle(ChatFormatting.GOLD), false);
 
 		for (int i = 0; i < pool.size(); i++) {
 			DespawnedItemManager.itemData data = pool.get(i);
@@ -631,14 +873,14 @@ public class LostLoot {
 
 			MutableComponent line = Component.literal("");
 
-			// [id]
+			// [id]: positional, for the by-id commands; the buttons use the stable UUID
 			line.append(Component.literal("[%02d] ".formatted(oneBased)).withStyle(ChatFormatting.GOLD));
 
-			// rec: green, suggest recover element
-			line.append(suggestedCommand("♻", "/lostloot recover %d".formatted(oneBased), ChatFormatting.GREEN));
+			// rec: green, suggest recover by UUID
+			line.append(suggestedCommand("♻", "/lostloot recover %s".formatted(data.uuid), ChatFormatting.GREEN));
 
-			// del: red, suggest delete element
-			line.append(suggestedCommand("🗑", "/lostloot delete %d".formatted(oneBased), ChatFormatting.RED));
+			// del: red, suggest delete by UUID
+			line.append(suggestedCommand("🗑", "/lostloot delete %s".formatted(data.uuid), ChatFormatting.RED));
 
 			line.append(Component.literal(" "));
 

@@ -36,6 +36,11 @@ import java.util.concurrent.Executors;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.Comparator;
+import java.util.LinkedHashSet;
+import java.util.Locale;
+import java.util.UUID;
+import java.util.function.Predicate;
 
 
 public class DespawnedItemManager {
@@ -43,6 +48,7 @@ public class DespawnedItemManager {
     private final List<ItemStack> despawnedItems = new ArrayList<>();
     private final List<String> despawnedItemsOwners = new ArrayList<>();
     private final List<Long> despawnedItemsTimes = new ArrayList<>();
+    private final List<UUID> despawnedItemsUuids = new ArrayList<>();
 
     private static final ExecutorService WRITER = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "Lost-loot save");
@@ -87,6 +93,7 @@ public class DespawnedItemManager {
                 despawnedItems.remove(firstOccurrenceIndex);
                 despawnedItemsOwners.remove(firstOccurrenceIndex);
                 despawnedItemsTimes.remove(firstOccurrenceIndex);
+                despawnedItemsUuids.remove(firstOccurrenceIndex);
                 replaced = true;
             }
         }
@@ -97,12 +104,14 @@ public class DespawnedItemManager {
                 despawnedItems.removeFirst();
                 despawnedItemsOwners.removeFirst();
                 despawnedItemsTimes.removeFirst();
+                despawnedItemsUuids.removeFirst();
             }
         }
 
         despawnedItems.add(item.copy());
         despawnedItemsOwners.add(nameString);
         despawnedItemsTimes.add(System.currentTimeMillis());
+        despawnedItemsUuids.add(UUID.randomUUID());
     }
 
     /**
@@ -118,6 +127,7 @@ public class DespawnedItemManager {
         despawnedItems.remove(index);
         despawnedItemsOwners.remove(index);
         despawnedItemsTimes.remove(index);
+        despawnedItemsUuids.remove(index);
 
         if (save) saveAsync();
         return true;
@@ -146,6 +156,7 @@ public class DespawnedItemManager {
         despawnedItems.clear();
         despawnedItemsOwners.clear();
         despawnedItemsTimes.clear();
+        despawnedItemsUuids.clear();
 
         saveAsync();
         return count;
@@ -153,12 +164,12 @@ public class DespawnedItemManager {
 
     public synchronized itemData getAt(int index) {
         if (index < 0 || index >= despawnedItems.size()) return null;
-        return new itemData(despawnedItems.get(index), despawnedItemsOwners.get(index), despawnedItemsTimes.get(index));
+        return new itemData(despawnedItems.get(index), despawnedItemsOwners.get(index), despawnedItemsTimes.get(index), despawnedItemsUuids.get(index));
     }
 
     public itemData getItem(RandomSource random) {
         int index = random.nextInt(despawnedItems.size());
-        itemData data = new itemData(despawnedItems.remove(index), despawnedItemsOwners.remove(index), despawnedItemsTimes.remove(index));
+        itemData data = new itemData(despawnedItems.remove(index), despawnedItemsOwners.remove(index), despawnedItemsTimes.remove(index), despawnedItemsUuids.remove(index));
         // Save now: the found item can be stored in a chunk that saves before the next autosave,
         // and a crash would then leave it in both places
         saveAsync();
@@ -173,13 +184,64 @@ public class DespawnedItemManager {
     public java.util.List<itemData> snapshot() {
         java.util.List<itemData> out = new ArrayList<>(despawnedItems.size());
         for (int i = 0; i < despawnedItems.size(); i++) {
-            out.add(new itemData(despawnedItems.get(i), despawnedItemsOwners.get(i), despawnedItemsTimes.get(i)));
+            out.add(new itemData(despawnedItems.get(i), despawnedItemsOwners.get(i), despawnedItemsTimes.get(i), despawnedItemsUuids.get(i)));
         }
         return out;
     }
 
+    /** Zero-based index of the entry carrying this UUID, or -1 if none. */
+    public int indexByUuid(UUID uuid) {
+        for (int i = 0; i < despawnedItemsUuids.size(); i++) {
+            if (despawnedItemsUuids.get(i).equals(uuid)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** Distinct non-blank owner names, deduplicated case-insensitively, in insertion order. */
+    public List<String> distinctOwners() {
+        List<String> out = new ArrayList<>();
+        LinkedHashSet<String> seen = new LinkedHashSet<>();
+        for (String owner : despawnedItemsOwners) {
+            if (owner == null || owner.isBlank()) {
+                continue;
+            }
+            if (seen.add(owner.toLowerCase(Locale.ROOT))) {
+                out.add(owner);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Removes every entry matching the filter. Removals run descending so earlier
+     * removals never shift the indices of the later ones. Saves once.
+     * @return count of removed items.
+     */
+    public int clearIf(Predicate<itemData> filter) {
+        List<Integer> toRemove = new ArrayList<>();
+        for (int i = 0; i < despawnedItems.size(); i++) {
+            itemData data = new itemData(despawnedItems.get(i), despawnedItemsOwners.get(i), despawnedItemsTimes.get(i), despawnedItemsUuids.get(i));
+            if (filter.test(data)) {
+                toRemove.add(i);
+            }
+        }
+        toRemove.sort(Comparator.reverseOrder());
+        for (int idx : toRemove) {
+            despawnedItems.remove(idx);
+            despawnedItemsOwners.remove(idx);
+            despawnedItemsTimes.remove(idx);
+            despawnedItemsUuids.remove(idx);
+        }
+        if (!toRemove.isEmpty()) {
+            saveAsync();
+        }
+        return toRemove.size();
+    }
+
     public void save() {
-        CompoundTag compound = encode(despawnedItems, despawnedItemsOwners, despawnedItemsTimes);
+        CompoundTag compound = encode(despawnedItems, despawnedItemsOwners, despawnedItemsTimes, despawnedItemsUuids);
         try {
             WRITER.submit(() -> write(compound)).get();
         } catch (Exception e) {
@@ -194,14 +256,16 @@ public class DespawnedItemManager {
         for (ItemStack stack : despawnedItems) items.add(stack.copy());
         List<String> owners = new ArrayList<>(despawnedItemsOwners);
         List<Long> times = new ArrayList<>(despawnedItemsTimes);
-        WRITER.execute(() -> write(encode(items, owners, times)));
+        List<UUID> uuids = new ArrayList<>(despawnedItemsUuids);
+        WRITER.execute(() -> write(encode(items, owners, times, uuids)));
     }
 
-    private CompoundTag encode(List<ItemStack> items, List<String> owners, List<Long> times) {
+    private CompoundTag encode(List<ItemStack> items, List<String> owners, List<Long> times, List<UUID> uuids) {
         CompoundTag compound = new CompoundTag();
         ListTag nbtList = new ListTag();
         ListTag nbtListOwners = new ListTag();
         ListTag nbtListTimes = new ListTag();
+        ListTag nbtListUuids = new ListTag();
         var ops = registries.createSerializationContext(NbtOps.INSTANCE);
 
         for (int x = 0; x < items.size(); x++) {
@@ -212,6 +276,7 @@ public class DespawnedItemManager {
                 long[] tempArray = new long[1];
                 tempArray[0] = times.get(x);
                 nbtListTimes.add(new LongArrayTag(tempArray));
+                nbtListUuids.add(StringTag.valueOf(uuids.get(x).toString()));
             } catch (Exception ignored) {
             }
         }
@@ -219,6 +284,7 @@ public class DespawnedItemManager {
         compound.put("DespawnedItems", nbtList);
         compound.put("DespawnedOwners", nbtListOwners);
         compound.put("DespawnedTimes", nbtListTimes);
+        compound.put("DespawnedUuids", nbtListUuids);
         return compound;
     }
 
@@ -243,6 +309,7 @@ public class DespawnedItemManager {
             Optional<ListTag> nbtList = compound.getList("DespawnedItems");
             Optional<ListTag> nbtListOwners = compound.getList("DespawnedOwners");
             Optional<ListTag> nbtListTimes = compound.getList("DespawnedTimes");
+            Optional<ListTag> nbtListUuids = compound.getList("DespawnedUuids");
 
             if (nbtList.isEmpty() || nbtListOwners.isEmpty() || nbtListTimes.isEmpty()) {
                 return;
@@ -291,6 +358,15 @@ public class DespawnedItemManager {
                     } else {
                         despawnedItemsTimes.add(0L);
                     }
+                    // Older saves have no UUID list: mint fresh UUIDs, persisted on the next save.
+                    String uuidRaw = nbtListUuids.isPresent() ? nbtListUuids.get().getStringOr(i, "") : "";
+                    UUID uuid;
+                    try {
+                        uuid = UUID.fromString(uuidRaw);
+                    } catch (IllegalArgumentException e) {
+                        uuid = UUID.randomUUID();
+                    }
+                    despawnedItemsUuids.add(uuid);
                 } catch (Exception e) {
                     LostLoot.LOGGER.info("Skipping despawned item at index {} due to error: {}", i, e.getMessage());
                 }
@@ -305,13 +381,15 @@ public class DespawnedItemManager {
         public ItemStack item;
         public String owner;
         public long time;
+        public UUID uuid;
         public String dateFormatted;
         public Component itemHoverName;
 
-        itemData(ItemStack item, String owner, long time) {
+        itemData(ItemStack item, String owner, long time, UUID uuid) {
             this.item = item;
             this.owner = owner;
             this.time = time;
+            this.uuid = uuid;
             LocalDateTime dateTime = LocalDateTime.ofInstant(
                     Instant.ofEpochMilli(time), ZoneId.systemDefault());
             this.dateFormatted = dateTime.format(DateTimeFormatter.ofPattern("yyyy-MM-dd"));
