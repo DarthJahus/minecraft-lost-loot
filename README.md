@@ -165,17 +165,22 @@ If `effectiveLuck × luckMultiplier ≥ N`, the find is guaranteed (every succes
 
 Permission: **game masters** (level 2).
 
-| Command                  | Description                                                                                                                            |
-|--------------------------|----------------------------------------------------------------------------------------------------------------------------------------|
-| `/lostloot list`         | List the pool with **1-based** identifiers, hoverable item names, owner and date                                                       |
-| `/lostloot delete <id>`  | Delete one entry from the pool                                                                                                         |
-| `/lostloot clear`        | **Empty the pool**                                                                                                                     |
-| `/lostloot recover <id>` | Give that entry to the executing **player** inventory (does **not** drop; fails if inventory is full so nothing is lost from the pool) |
+| Command                          | Description                                                    |
+|----------------------------------|----------------------------------------------------------------|
+| `/lostloot list [target] [day]`  | List lost items with IDs, hoverable names, owners and dates.   |
+| `/lostloot delete <id\|uuid>`    | Delete entries by ID or UUID (comma-separated, mixed allowed). |
+| `/lostloot clear [target] [day]` | Clear all or filtered entries.                                 |
+| `/lostloot recover <id\|uuid>`   | Recover an item into your inventory. Fails safely if full.     |
 
-Identifiers match `/lostloot list` (starting at `1`).
+**Notes**
+- Id identifiers match `/lostloot list` (starting at `1`)
+- `[target]` accepts a player name (including offline players) or a date.
+- `[day]` uses `yyyy-MM-dd`. Combine both filters with `<player> <day>`.
+- The list buttons (recover, delete) suggest **UUID-based** commands, which stay valid when other entries are removed; 1-based ids keep working.
 
 ## Persistence
 - Pool file: `<world>/LostLoot.dat` (NBT, atomic write via temp file).
+- Entries carry a stable **UUID**; saves written before UUIDs existed get fresh UUIDs on load.
 - Saved on vanilla autosave, clean shutdown, and after pool mutations (find, remove, clear, recover).
 - A hard crash between autosaves can lose **recently despawned** entries not yet flushed; finds that pull from the pool are saved promptly to avoid double-hold.
 
